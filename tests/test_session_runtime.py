@@ -703,7 +703,7 @@ def interactive_terminal_displays(monkeypatch):
 
 @pytest.mark.parametrize("source", ["keyboard", "speech"])
 @pytest.mark.parametrize("controller_enabled", [True, False])
-def test_terminal_speech_and_typing_share_written_reply_depth(
+def test_terminal_speech_uses_voice_depth_while_typing_uses_written_depth(
     launch_session, interactive_terminal_displays, source, controller_enabled,
 ):
     from ciel import providers
@@ -733,9 +733,15 @@ def test_terminal_speech_and_typing_share_written_reply_depth(
     result = launch_session("terminal", ["/exit"], before_commands=drive,
                             controller_enabled=controller_enabled)
     assert len(calls) == 1
-    assert calls[0][1]["max_tokens"] == 4096
+    assert calls[0][1]["max_tokens"] == (4096 if source == "keyboard" else 400)
     prompt = calls[0][0][0].content
-    assert "Generic short-reply or spoken-delivery preferences do not cap written answers" in prompt
+    if source == "keyboard":
+        assert "Generic short-reply or spoken-delivery preferences do not cap written answers" in (
+            prompt
+        )
+    else:
+        assert "Usually use one to three short spoken sentences" in prompt
+        assert "Spoken output:" in prompt
     assert ("transcribed from speech" in prompt) == (source == "speech")
     assert displays[0]._transcript.count("❯ " + query) == 1
     user_index = displays[0]._transcript.index("❯ " + query)

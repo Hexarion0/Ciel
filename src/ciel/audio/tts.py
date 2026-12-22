@@ -82,8 +82,12 @@ class TextToSpeech:
         audio_queue_size: int | None = None,
         playback_latency: float | None = None,
         expressiveness: SpeechExpressiveness | None = None,
+        turbo_backend: str | None = None,
     ) -> None:
         settings = get_settings().audio
+        self.turbo_backend = turbo_backend or settings.tts_turbo_backend
+        if self.turbo_backend not in {"pytorch", "onnx"}:
+            raise ValueError("turbo_backend must be pytorch or onnx")
 
         self.voice_name = voice_name if voice_name is not None else settings.tts_voice
         raw_engine = engine if engine is not None else settings.tts_engine
@@ -329,13 +333,32 @@ class TextToSpeech:
             raise ChatterboxWorkerError(
                 "Voice profile event list does not match native Turbo events"
             )
-        reference = self._resolve_local_path(data["reference_audio"])
         transcript = self._resolve_local_path(data["reference_transcript"])
         if not transcript.is_file() or not transcript.read_text(encoding="utf-8").strip():
             raise ChatterboxWorkerError(f"Reference transcript is missing or empty: {transcript}")
-        model_dir = self._resolve_local_path(self.chatterbox_model_dir)
-        python = resolve_asset_path(self.chatterbox_python, preserve_symlinks=True)
-        script = bundled_worker_path()
+        settings = get_settings().audio
+        extra_args: tuple[str, ...] = ()
+        if self.turbo_backend == "onnx":
+            if not data.get("onnx_conditioning"):
+                raise ChatterboxWorkerError(f"Voice profile has no onnx_conditioning: {manifest}")
+            # The same Turbo model through ONNX Runtime, with the voice's exported
+            # PyTorch conditioning instead of a reference recording.
+            reference = self._resolve_local_path(data["onnx_conditioning"])
+            model_dir = self._resolve_local_path(settings.tts_onnx_model)
+            python = resolve_asset_path(settings.tts_onnx_python, preserve_symlinks=True)
+            min_free_vram_mib = settings.tts_onnx_min_free_vram_mb
+            if min_free_vram_mib is None:
+                from ciel.audio.turbo_onnx import MIN_FREE_VRAM_MIB
+
+                min_free_vram_mib = MIN_FREE_VRAM_MIB[settings.tts_onnx_precision]
+            extra_args = ("--device", settings.tts_onnx_device,
+                          "--precision", settings.tts_onnx_precision)
+        else:
+            reference = self._resolve_local_path(data["reference_audio"])
+            model_dir = self._resolve_local_path(self.chatterbox_model_dir)
+            python = resolve_asset_path(self.chatterbox_python, preserve_symlinks=True)
+            min_free_vram_mib = self.min_free_vram_mib
+        script = bundled_worker_path(self.turbo_backend)
         self._profile_data = data
         self._chatterbox = ChatterboxTurboWorker(
             python,
@@ -343,8 +366,9 @@ class TextToSpeech:
             model_dir,
             reference,
             transcript.read_text(encoding="utf-8"),
-            min_free_vram_mib=self.min_free_vram_mib,
-            synthesis_timeout=get_settings().audio.tts_synthesis_timeout_seconds,
+            min_free_vram_mib=min_free_vram_mib,
+            synthesis_timeout=settings.tts_synthesis_timeout_seconds,
+            extra_args=extra_args,
             event_reference=(
                 self._resolve_local_path(data["event_reference_audio"])
                 if data.get("event_reference_audio") else None
@@ -829,6 +853,37 @@ class TextToSpeech:
                 name="ciel-pocket-playback", daemon=True,
             ).start()
             return True
+        if _prepared is None and self.engine == "chatterbox_turbo" and not self._chatterbox_failed:
+            from ciel.audio.streaming import SentenceBuffer
+
+            sentences = SentenceBuffer(max_chars=160).feed(text, final=True)
+            if len(sentences) > 1:
+                def speak_sentences() -> bool:
+                    spoke_any = False
+                    for index, sentence in enumerate(sentences):
+                        if (
+                            generation != self._playback_generation
+                            or (cancel_event is not None and cancel_event.is_set())
+                        ):
+                            return spoke_any
+                        if self.speak(
+                            sentence,
+                            block=True,
+                            cancel_event=cancel_event,
+                            on_start=on_start if index == 0 else None,
+                            on_progress=on_progress,
+                            style=style,
+                            generation=generation,
+                        ):
+                            spoke_any = True
+                    return spoke_any
+
+                if block:
+                    return speak_sentences()
+                threading.Thread(
+                    target=speak_sentences, name="ciel-turbo-playback", daemon=True,
+                ).start()
+                return True
         if _prepared is not None:
             synth_result = _prepared
         elif cancel_event is not None:

@@ -301,7 +301,18 @@ class TerminalOutput:
         return text
 
     def _muted(self, text: str) -> str:
-        return f"\x1b[38;5;245m{text}\x1b[0m" if self._color else text
+        return f"\x1b[38;5;244m{text}\x1b[0m" if self._color else text
+
+    def _style_row(self, row: str) -> str:
+        if not self._color or not row or "\x1b" in row:
+            return row
+        if row.startswith("❯ "):
+            return "\x1b[1;38;5;117m❯\x1b[0m " + row[2:]
+        if row.startswith("CIEL: "):
+            return "\x1b[1;38;5;183mCIEL:\x1b[0m " + row[6:]
+        if row.startswith(("[system]: ", "Warning:", "STT candidate")):
+            return self._muted(row)
+        return row
 
     def _height(self) -> int:
         try:
@@ -369,8 +380,9 @@ class TerminalOutput:
             hint = (f"↑↓ {index}  ·  Tab fill  ·  Enter {action}  ·  Esc close"
                     if self._unicode else
                     f"Up/Down {index}  Tab fill  Enter {action}  Esc close")
-        hint = _split_rows(hint, columns)[0]
-        bar = [rule, prefix + draft, rule, hint] if height >= 4 else [prefix + draft]
+        hint = self._muted(_split_rows(hint, columns)[0])
+        styled_prefix = f"\x1b[1;38;5;117m{prefix}\x1b[0m" if self._color and prefix else prefix
+        bar = [rule, styled_prefix + draft, rule, hint] if height >= 4 else [styled_prefix + draft]
         visible_rows = rows[-max(1, height - len(bar)):]
         if len(bar) >= height:
             visible_rows = []
@@ -389,7 +401,7 @@ class TerminalOutput:
                         if first <= index < first + len(chunk) - 1}
                 self.stream.write("\x1b[1;1H" + _join_rows(chunk, soft))
                 self.stream.write(f"\x1b[{height};1H" + "\n" * len(chunk))
-        content = transcript[transcript_top:] if viewport else []
+        content = [self._style_row(row) for row in transcript[transcript_top:]] if viewport else []
         content += [""] * (viewport - len(content))
         # The picker overlays the text area, including a live reply, without
         # changing its viewport. Dismissal restores all underlying content.

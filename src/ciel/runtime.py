@@ -603,7 +603,7 @@ def run_desktop(
                          or wake_info.get("web_request") is not None)
         log_reply = logger.debug if written_reply or playback_captions else logger.info
         always_reply = ambient_enabled[0] and settings.audio.ambient_followup_policy == "always"
-        reply_channel = "text" if written_reply else "voice"
+        reply_channel = "text" if typed else "voice"
         cancel_event = wake_info.get("cancel_event")
         clean = user_text if typed else strip_wake_phrase(user_text, settings.audio.wake_word)
         explicit = typed or bool(wake_info.get("wake_verified")) or (
@@ -821,12 +821,39 @@ def run_desktop(
         if explanation is not None:
             return finish(explanation)
         unmatched_local = False
-        web_progress_announced = False
+        # One spoken lead-in per turn: Ciel's own words when she says them before a tool,
+        # otherwise one short stock line. Repeating "I'll run that" before every command
+        # in a multi-step turn sounded robotic.
+        progress_announced = False
+
+        def lead_in_spoken() -> None:
+            nonlocal progress_announced
+            progress_announced = True
+
+        def speak_lead_in(text: str) -> None:
+            nonlocal progress_announced
+            clean_lead = strip_speech_events(strip_stage_directions(text)).strip()
+            if not clean_lead or not current():
+                return
+            progress_announced = True
+            if written_reply:
+                if terminal_output is not None:
+                    from ciel.terminal_ui import ConsoleUI
+
+                    ConsoleUI(stream=terminal_output).message("assistant", clean_lead)
+                elif web_ui is not None:
+                    web_ui.text_reply(clean_lead)
+                else:
+                    logger.info('🤖 CIEL: "%s"', clean_lead)
+                say(clean_lead, displayed=True,
+                    on_start=lambda: request.update(reply_started=True))
+            else:
+                log_reply('🤖 CIEL: "%s" [local/lead_in]', clean_lead)
+                say(clean_lead, on_start=lambda: request.update(reply_started=True))
         try:
             def progress(tool: str, topic: str, *, proposed: str = "") -> bool:
-                nonlocal web_progress_announced
-                web_lookup = tool in {"search", "read_page"}
-                if web_lookup and web_progress_announced:
+                nonlocal progress_announced
+                if progress_announced:
                     return current() and turn_version == screen_scope(conv_manager)
 
                 def emit(text: str) -> None:
@@ -850,8 +877,8 @@ def run_desktop(
                     current=lambda: current() and turn_version == screen_scope(conv_manager),
                     local_only=conv_manager.local_only_context(), proposed=proposed,
                 )
-                if announced and web_lookup:
-                    web_progress_announced = True
+                if announced:
+                    progress_announced = True
                 return announced
 
             if visual is not None:
@@ -1068,6 +1095,9 @@ def run_desktop(
                 buffer_answer=native_tools.buffer_answer, answer_filter=native_tools.answer_filter,
                 answer_instructions=native_tools.answer_instructions,
                 response_deadline=native_tools.response_deadline,
+                on_lead_in=lead_in_spoken,
+                on_lead_in_text=speak_lead_in,
+                buffer_tool_calls=True,
             )
             if written_reply:
                 displayed = False
@@ -1111,7 +1141,9 @@ def run_desktop(
                         displayed = True
 
                     streamed_text = stream_text_reply(
-                        agent, messages, current, max_tokens=4096, cancel_event=cancel_event,
+                        agent, messages, current,
+                        max_tokens=4096 if reply_channel == "text" else 400,
+                        cancel_event=cancel_event,
                         on_delta=text_delta if (
                             terminal_output is not None
                             or browser_request is not None and web_ui is not None
@@ -1157,8 +1189,11 @@ def run_desktop(
                             web_ui.progress(response.content)
                         web_ui.finish_reply()
                 else:
-                    response = agent.send(messages, temperature=0.7, max_tokens=4096,
-                                          cancel_event=cancel_event)
+                    response = agent.send(
+                        messages, temperature=0.7,
+                        max_tokens=4096 if reply_channel == "text" else 400,
+                        cancel_event=cancel_event,
+                    )
                 if agent.last_result.canceled or not current():
                     return False
                 screen_result = native_tools.screen_result
@@ -1825,7 +1860,7 @@ def run_desktop(
             visual_scope = screen_scope(conv_manager)
             result = screen_service.answer(
                 visual, conv_manager.get_active_messages(system_prompt=build_system_prompt(
-                    channel="text" if written_reply else "voice",
+                    channel="text" if typed else "voice",
                 )),
                 cancel_event=cancel_event, current=current, progress=legacy_progress,
             )
@@ -1852,7 +1887,7 @@ def run_desktop(
         recalled_memories = recalled_context(cleaned_query)
         system_prompt = build_system_prompt(
             cleaned_query, recalled_memories=recalled_memories,
-            channel="text" if written_reply else "voice",
+            channel="text" if typed else "voice",
         )
         if not allow_memory:
             system_prompt += (
@@ -2053,7 +2088,7 @@ def run_desktop(
                     lambda _: None, lambda: not research_cancel.refresh(),
                     cancel_event=research_cancel, initial_lookup=internet_result,
                     evidence_only=retained_lookup is not None,
-                    channel="text" if written_reply else "voice",
+                    channel="text" if typed else "voice",
                 )
                 if report.canceled or research_cancel.refresh():
                     return False
@@ -2082,7 +2117,8 @@ def run_desktop(
                     typed_displayed = True
 
                 streamed_text = stream_text_reply(
-                    router, context_messages, current, max_tokens=4096,
+                    router, context_messages, current,
+                    max_tokens=4096 if typed else 400,
                     cancel_event=cancel_event,
                     on_delta=text_delta if terminal_output is not None else None,
                 )
@@ -2111,7 +2147,7 @@ def run_desktop(
                 request["reply_started"] = streamed.first_audio_seconds is not None
             else:
                 response = router.send(
-                    context_messages, temperature=0.7, max_tokens=4096 if written_reply else 400,
+                    context_messages, temperature=0.7, max_tokens=4096 if typed else 400,
                 )
             if (
                 not current() or legacy_scope != conv_manager.context_session_ids()

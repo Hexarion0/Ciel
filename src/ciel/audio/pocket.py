@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,12 @@ class PocketTTS:
         if self._closed:
             raise RuntimeError("Pocket TTS is closed")
         if self._model is None:
+            warnings.filterwarnings(
+                "ignore",
+                message=r"torch\.quantize_per_tensor.*deprecated",
+                category=UserWarning,
+                module=r"torch\.ao\.nn\.quantized\..*",
+            )
             from pocket_tts import TTSModel
 
             quantize = self.quantization == "int8"

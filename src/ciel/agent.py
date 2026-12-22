@@ -150,6 +150,9 @@ class MainAgent:
         buffer_answer: Callable[[], bool] | None = None,
         answer_instructions: Callable[[], str] | None = None,
         response_deadline: Callable[[], float | None] | None = None,
+        on_lead_in: Callable[[], None] | None = None,
+        on_lead_in_text: Callable[[str], None] | None = None,
+        buffer_tool_calls: bool = False,
     ) -> None:
         if not 3 <= max_steps <= 5:
             raise ValueError("max_steps must be between 3 and 5")
@@ -173,6 +176,11 @@ class MainAgent:
         self.buffer_answer = buffer_answer
         self.answer_instructions = answer_instructions
         self.response_deadline = response_deadline
+        # Told when spoken text turns out to introduce a tool call, so the caller can
+        # skip its own stock announcement for that work.
+        self.on_lead_in = on_lead_in
+        self.on_lead_in_text = on_lead_in_text
+        self.buffer_tool_calls = buffer_tool_calls
         self.last_result = AgentResult()
         self._lock = threading.Lock()
         self._generation = 0
@@ -268,9 +276,22 @@ class MainAgent:
         emitted_text = False
         tool_work = False
         finalizing = False
+        # Set when the model spoke a lead-in ("Let me check...") and then called a
+        # tool; whatever is shown next starts its own paragraph.
+        lead_in_pending = False
+        lead_in_sent = False
+
+        def after_lead_in(text: str) -> str:
+            nonlocal lead_in_pending
+            if lead_in_pending and text.strip():
+                lead_in_pending = False
+                return "\n\n" + text.lstrip()
+            return text
 
         def fail(reason: str, text: str = _FAILURE_TEXT) -> LLMStreamChunk:
             state.error = reason
+            if lead_in_pending:
+                return self._chunk(after_lead_in(text), state, final=True)
             return self._chunk((" " if emitted_text else "") + text, state, final=True)
 
         def publish_answer(text: str) -> Iterator[LLMStreamChunk]:
@@ -295,7 +316,7 @@ class MainAgent:
                 state.sources = filtered.sources
                 if filtered.source:
                     state.source = filtered.source
-            yield self._chunk(text, state)
+            yield self._chunk(after_lead_in(text), state)
             yield self._chunk("", state, final=True)
 
         for step in range(self.max_steps + 1):
@@ -318,7 +339,11 @@ class MainAgent:
             argument_chars = 0
             assistant_text: list[str] = []
             has_calls = False
-            buffer_this_round = finalizing or bool(self.buffer_answer and self.buffer_answer())
+            buffer_this_round = (
+                finalizing
+                or (self.buffer_tool_calls and bool(self.tools))
+                or bool(self.buffer_answer and self.buffer_answer())
+            )
             iterator = None
             try:
                 round_history = history
@@ -343,9 +368,12 @@ class MainAgent:
                     state.provider, state.model = chunk.provider, chunk.model
                     deltas = chunk.tool_calls
                     if deltas:
-                        if emitted_text:
-                            yield fail("late_tool_call")
-                            return
+                        if emitted_text and not has_calls:
+                            # Text already shown or spoken is a lead-in, not an answer;
+                            # run the tool and continue below it.
+                            lead_in_pending = True
+                            if self.on_lead_in is not None:
+                                self.on_lead_in()
                         has_calls = True
                         for delta in deltas:
                             tool_indices.add(delta.index)
@@ -365,7 +393,7 @@ class MainAgent:
                         assistant_text.append(chunk.delta)
                         if not has_calls and not buffer_this_round:
                             emitted_text = emitted_text or bool(chunk.delta.strip())
-                            yield self._chunk(chunk.delta, state)
+                            yield self._chunk(after_lead_in(chunk.delta), state)
             except TimeoutError:
                 if not active():
                     state.canceled = True
@@ -442,6 +470,13 @@ class MainAgent:
                 state.canceled = True
                 return
             seen.update(fingerprints)
+            lead_in = "".join(assistant_text).strip()
+            if buffer_this_round and lead_in and not lead_in_sent:
+                lead_in_sent = True
+                if self.on_lead_in is not None:
+                    self.on_lead_in()
+                if self.on_lead_in_text is not None:
+                    self.on_lead_in_text(lead_in)
             history.append(ChatMessage(
                 "assistant", "".join(assistant_text), local_only=private, tool_calls=calls,
             ))
@@ -485,7 +520,7 @@ class MainAgent:
                 if result.metadata.get("finalize") is True:
                     finalizing = True
                 if result.terminal_text:
-                    yield self._chunk(result.terminal_text, state, final=True)
+                    yield self._chunk(after_lead_in(result.terminal_text), state, final=True)
                     return
                 if failures >= 2:
                     yield fail("repeated_tool_failure")

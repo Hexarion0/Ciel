@@ -13,7 +13,15 @@ from itertools import zip_longest
 from typing import TextIO
 
 _ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])")
-_COLORS = {"cyan": "\x1b[38;5;110m", "violet": "\x1b[38;5;189m", "muted": "\x1b[38;5;245m"}
+_COLORS = {
+    "cyan": "\x1b[1;38;5;117m",
+    "border": "\x1b[38;5;110m",
+    "violet": "\x1b[1;38;5;183m",
+    "label": "\x1b[38;5;189m",
+    "muted": "\x1b[38;5;244m",
+    "green": "\x1b[38;5;114m",
+    "amber": "\x1b[38;5;221m",
+}
 _ASCII_SYMBOLS = str.maketrans({"✦": "*", "◇": "*", "✓": "+", "·": ".", "›": ">",
                                "❯": ">", "—": "-", "–": "-", "…": "...", "’": "'",
                                "“": '"', "”": '"'})
@@ -163,7 +171,8 @@ class ConsoleUI:
     ) -> None:
         """Show the active model and session state without a startup dashboard."""
         width = self._width()
-        heading = self._text("CIEL" + (f"  v{version}" if version else ""))
+        mark = "✦ " if self._unicode else ""
+        heading = self._text(f"{mark}CIEL" + (f"  v{version}" if version else ""))
         lines = [self._paint(line, "violet") for line in _wrap(heading, width)]
         lines.extend(self._paint(line, "muted") for line in _wrap(self._text(model), width))
         if status:
@@ -226,7 +235,7 @@ class ConsoleUI:
 
     def finish(self, text: str) -> None:
         """Show the final setup or readiness status."""
-        self._message("✓", text, "cyan")
+        self._message("✓", text, "green")
 
     def summary(self, rows: Sequence[tuple[str, str]]) -> None:
         """Show the selected configuration as a compact panel."""
@@ -247,7 +256,18 @@ class ConsoleUI:
         )
         bottom_left, bottom_right = ("╰", "╯") if self._unicode else ("+", "+")
         def border(text: str) -> str:
-            return self._paint(text, "cyan")
+            return self._paint(text, "border")
+
+        def format_value(text: str, pad: int) -> str:
+            padded = text + " " * pad
+            if not self._color:
+                return padded
+            if text.startswith("● "):
+                return self._paint("●", "green") + " " + text[2:] + " " * pad
+            if " · " in text:
+                head, tail = text.split(" · ", 1)
+                return head + self._paint(" · " + tail, "muted") + " " * pad
+            return padded
 
         lines = [border(left + horizontal * (width - 2) + right)]
         inner = width - 4
@@ -258,8 +278,8 @@ class ConsoleUI:
             values = _wrap(self._text(value), value_width)
             for key, content in zip_longest(labels, values, fillvalue=""):
                 padded_key = key + " " * (label_width - _cells(key))
-                padded_value = content + " " * (value_width - _cells(content))
-                lines.append(border(vertical) + " " + self._paint(padded_key, "violet")
+                padded_value = format_value(content, value_width - _cells(content))
+                lines.append(border(vertical) + " " + self._paint(padded_key, "label")
                              + "  " + padded_value + " " + border(vertical))
         lines.append(border(bottom_left + horizontal * (width - 2) + bottom_right))
         self._write("\n".join(lines) + "\n")

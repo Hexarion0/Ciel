@@ -223,14 +223,30 @@ def test_entire_batch_is_validated_before_first_side_effect():
     assert not executed and agent.last_result.error == "invalid_tool_call"
 
 
-def test_late_tool_call_after_speech_is_rejected_with_audible_failure():
+def test_tool_call_after_a_spoken_lead_in_still_runs():
     executed = []
-    router = Transport([chunk("Here is my answer. "), request()])
-    agent = MainAgent(router, TOOLS, executed.append)
+    router = Transport([chunk("Let me search for that. "), request()], [chunk("It is sunny.")])
+
+    def execute(call):
+        executed.append(call)
+        return ToolResult({"result": "sunny"})
+
+    agent = MainAgent(router, TOOLS, execute)
     answer = "".join(item.delta for item in agent.stream([ChatMessage("user", "Check weather.")]))
-    assert answer.startswith("Here is my answer.")
-    assert "couldn't safely" in answer
-    assert not executed and agent.last_result.error == "late_tool_call"
+
+    assert answer == "Let me search for that. \n\nIt is sunny."
+    assert len(executed) == 1 and not agent.last_result.error
+    # The model sees what it already said before calling the tool.
+    assert router.requests[1][0][-2].content == "Let me search for that. "
+
+
+def test_a_failure_after_a_lead_in_starts_its_own_paragraph():
+    router = Transport([chunk("Checking now. "), request(arguments='{"query":false}')])
+    agent = MainAgent(router, TOOLS, lambda call: ToolResult({"result": 1}))
+    answer = "".join(item.delta for item in agent.stream([ChatMessage("user", "Check.")]))
+
+    assert answer.startswith("Checking now. \n\nI couldn't safely")
+    assert agent.last_result.error == "invalid_tool_call"
 
 
 def test_complete_reply_with_tools_keeps_unsent_commentary_out_of_speech():
@@ -557,3 +573,52 @@ def test_slow_final_answer_reserves_verification_time_and_drops_late_output():
         release.set()
         assert finished.wait(1)
     assert "Late" not in answer.content
+
+
+def test_a_spoken_lead_in_is_reported_before_the_tool_runs():
+    # The voice runtime skips its stock "I'll run that" line when Ciel already said one.
+    order = []
+    router = Transport([chunk("Let me look that up. "), request()], [chunk("Sunny.")])
+
+    def execute(call):
+        order.append("tool")
+        return ToolResult({"result": "sunny"})
+
+    agent = MainAgent(router, TOOLS, execute, on_lead_in=lambda: order.append("lead_in"))
+    "".join(item.delta for item in agent.stream([ChatMessage("user", "Weather?")]))
+    assert order == ["lead_in", "tool"]
+
+
+def test_no_lead_in_is_reported_when_the_model_calls_a_tool_silently():
+    calls = []
+    router = Transport([request()], [chunk("Sunny.")])
+    agent = MainAgent(router, TOOLS, lambda call: ToolResult({"result": 1}),
+                      on_lead_in=lambda: calls.append(1))
+    "".join(item.delta for item in agent.stream([ChatMessage("user", "Weather?")]))
+    assert calls == []
+
+
+def test_buffer_tool_calls_speaks_first_lead_in_separately_and_answers_once():
+    events = []
+    router = Transport(
+        [chunk("I'll search for that. "), request(call_id="call-1", arguments='{"query":"a"}')],
+        [chunk("Let me check more. "), request(call_id="call-2", arguments='{"query":"b"}')],
+        [chunk("No matching key was found.")],
+    )
+
+    def execute(call):
+        events.append(("tool", call.id))
+        return ToolResult({"result": "none"})
+
+    agent = MainAgent(
+        router, TOOLS, execute, buffer_tool_calls=True,
+        on_lead_in_text=lambda text: events.append(("lead_in", text)),
+    )
+    answer = "".join(item.delta for item in agent.stream([ChatMessage("user", "Find key.")]))
+
+    assert events == [
+        ("lead_in", "I'll search for that."),
+        ("tool", "call-1"),
+        ("tool", "call-2"),
+    ]
+    assert answer == "No matching key was found."
