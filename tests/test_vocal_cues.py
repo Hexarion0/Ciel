@@ -203,3 +203,31 @@ def test_selected_local_clip_is_used_without_re_generation_or_style_reference(tm
     result = renderer.render("[sigh] Hello.")
     np.testing.assert_allclose(result[:100], cue)
     assert calls == ["Hello."] and model.conds is original
+
+
+@pytest.mark.parametrize(("cue_text", "below_db"), [("[sigh]", 12.0), ("[groan]", 9.0)])
+def test_cues_stay_clearly_below_the_speech_they_accompany(cue_text, below_db):
+    from ciel.audio.vocal_cues import VocalCueRenderer, active_rms
+
+    speech = np.full(2400, 0.05, dtype=np.float32)
+    loud = np.full(2400, 0.2, dtype=np.float32)  # balancing leaves it at 0.025 RMS
+    renderer = VocalCueRenderer(lambda _text: speech, lambda _text: loud, 24000)
+    result = renderer.render(f"{cue_text} Fine.")
+    cue_level = active_rms(result[:2400], 24000)
+    assert 20 * np.log10(cue_level / 0.05) == pytest.approx(-below_db, abs=0.01)
+    cached = renderer._cache[cue_text]
+    assert active_rms(cached, 24000) == pytest.approx(0.025, rel=1e-3)  # cache not fitted
+
+
+def test_quiet_cues_are_not_raised_and_lone_cues_follow_recent_speech():
+    from ciel.audio.vocal_cues import VocalCueRenderer, active_rms
+
+    speech = np.full(2400, 0.1, dtype=np.float32)
+    cue = np.full(2400, 0.02, dtype=np.float32)  # balanced to 0.025, 12 dB under 0.1
+    renderer = VocalCueRenderer(lambda _text: speech, lambda _text: cue, 24000)
+    assert active_rms(renderer.render("[sigh]"), 24000) == pytest.approx(0.025, rel=1e-3)
+    renderer.render("[sigh] Fine.")
+    renderer.generate = lambda _text: speech * 0.5
+    renderer.render("[sigh] Quieter now.")
+    lone = renderer.render("[sigh]")
+    assert 20 * np.log10(active_rms(lone, 24000) / 0.05) == pytest.approx(-12.0, abs=0.01)

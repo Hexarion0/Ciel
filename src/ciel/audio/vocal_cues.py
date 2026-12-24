@@ -13,7 +13,39 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 _CUES = re.compile(r"(\[sigh\]|\[groan\])", re.IGNORECASE)
-_CUE_SEEDS = {"[sigh]": 73, "[groan]": 42}
+CUE_SEEDS = {"[sigh]": 73, "[groan]": 42}
+MAX_CUE_SECONDS = 4
+# A cue never comes closer than this to the level of the speech it accompanies.
+# Turbo generates sighs 15+ dB below its speech; balancing alone could lift them to
+# 5-8 dB below, and breathy noise then sounds louder than its level suggests.
+_CUE_BELOW_SPEECH_DB = {"[sigh]": 12.0, "[groan]": 9.0}
+
+
+def active_rms(audio: np.ndarray, sample_rate: int) -> float:
+    """RMS of the louder half of 20 ms frames, so pauses do not lower the level."""
+    wave = np.asarray(audio, dtype=np.float64).reshape(-1)
+    width = max(1, sample_rate // 50)
+    if wave.size < width * 2:
+        return float(np.sqrt(np.mean(wave ** 2))) if wave.size else 0.0
+    frames = np.sqrt(np.mean(wave[: wave.size // width * width].reshape(-1, width) ** 2, axis=1))
+    loud = frames[frames >= np.median(frames)]
+    return float(np.sqrt(np.mean(loud ** 2)))
+
+
+def usable_cue(audio: np.ndarray, sample_rate: int) -> bool:
+    """Whether the renderer would keep a cue: audible after balancing and short."""
+    return (balance_vocal_cue(audio) is not None
+            and np.asarray(audio).size <= sample_rate * MAX_CUE_SECONDS)
+
+
+def fit_cue_to_speech(cue: np.ndarray, speech_rms: float, below_db: float,
+                      sample_rate: int) -> np.ndarray:
+    """Attenuate (never amplify) a cue to at least ``below_db`` under the speech level."""
+    level = active_rms(cue, sample_rate)
+    ceiling = speech_rms * 10 ** (-below_db / 20)
+    if level <= ceiling or level <= 0:
+        return cue
+    return (cue * (ceiling / level)).astype(np.float32)
 
 
 def balance_vocal_cue(audio: np.ndarray) -> np.ndarray | None:
@@ -54,36 +86,48 @@ class VocalCueRenderer:
         self.generate_event = generate_event
         self.sample_rate = sample_rate
         self._cache: dict[str, np.ndarray | None] = {}
+        self._speech_rms: float | None = None
+
+    def _cue(self, key: str) -> np.ndarray | None:
+        """Generate or load one effect once per worker, balanced but not yet fitted."""
+        if key not in self._cache:
+            try:
+                cue = balance_vocal_cue(self.generate_event(key))
+            except Exception:
+                logger.warning("Native cue %s generation failed; omitted.", key)
+                cue = None
+            if cue is not None and cue.size > self.sample_rate * MAX_CUE_SECONDS:
+                cue = None
+            self._cache[key] = cue
+            if cue is None:
+                logger.warning("Native cue %s was too faint or invalid; omitted.", key)
+        return self._cache[key]
 
     def render(self, text: str) -> np.ndarray:
         """Keep normal requests on the original path; cache effects for this voice worker."""
         if not _CUES.search(text):
             return self.generate(text)
-        waves = []
+        parts: list[tuple[str | None, np.ndarray]] = []
         for part in _CUES.split(text):
             part = part.strip()
             if not part:
                 continue
-            if _CUES.fullmatch(part):
-                key = part.casefold()
-                if key not in self._cache:
-                    try:
-                        cue = balance_vocal_cue(self.generate_event(key))
-                    except Exception:
-                        logger.warning("Native cue %s generation failed; omitted.", key)
-                        cue = None
-                    if cue is not None and cue.size > self.sample_rate * 4:
-                        cue = None
-                    self._cache[key] = cue
-                    if cue is None:
-                        logger.warning("Native cue %s was too faint or invalid; omitted.", key)
-                wave = self._cache[key]
-            else:
-                wave = self.generate(part)
+            key = part.casefold() if _CUES.fullmatch(part) else None
+            wave = self._cue(key) if key else self.generate(part)
             if wave is not None and wave.size:
-                if waves:
-                    waves.append(np.zeros(round(self.sample_rate * 0.06), dtype=np.float32))
-                waves.append(wave)
+                parts.append((key, wave))
+        speech = [wave for key, wave in parts if key is None]
+        if speech:
+            self._speech_rms = active_rms(np.concatenate(speech), self.sample_rate)
+        waves = []
+        for key, wave in parts:
+            if key is not None and self._speech_rms:
+                # Fit a copy: the cached cue stays reusable beside louder or softer speech.
+                wave = fit_cue_to_speech(wave, self._speech_rms, _CUE_BELOW_SPEECH_DB[key],
+                                         self.sample_rate)
+            if waves:
+                waves.append(np.zeros(round(self.sample_rate * 0.06), dtype=np.float32))
+            waves.append(wave)
         return np.concatenate(waves) if waves else np.zeros(0, dtype=np.float32)
 
 
@@ -127,7 +171,7 @@ def create_turbo_renderer(
         devices = [torch.cuda.current_device()] if str(model.device).startswith("cuda") else []
         # Repeatable cached cues; preserve sampling state for all normal speech.
         with torch.random.fork_rng(devices=devices):
-            torch.manual_seed(_CUE_SEEDS[text])
+            torch.manual_seed(CUE_SEEDS[text])
             return np.asarray(generate_styled_cue(model, style, text), dtype=np.float32).reshape(-1)
 
     return VocalCueRenderer(generate, event, model.sr)
