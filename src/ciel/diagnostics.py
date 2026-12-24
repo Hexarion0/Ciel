@@ -148,7 +148,9 @@ def _pocket_assets(audio: AudioConfig) -> DiagnosticCheck:
 
 def _turbo_python(audio: AudioConfig) -> DiagnosticCheck:
     """Preserve virtual-environment symlinks and inspect, without running, its Python."""
-    python = resolve_asset_path(audio.tts_chatterbox_python, preserve_symlinks=True)
+    configured = (audio.tts_onnx_python if audio.tts_turbo_backend == "onnx"
+                  else audio.tts_chatterbox_python)
+    python = resolve_asset_path(configured, preserve_symlinks=True)
     if not python.is_file() or not os.access(python, os.X_OK):
         return DiagnosticCheck(
             "Turbo environment", "error",
@@ -174,7 +176,9 @@ def _turbo_profile(audio: AudioConfig) -> DiagnosticCheck:
     ):
         return DiagnosticCheck("Voice assets", "error", f"Invalid Turbo voice profile: {manifest}")
     missing = []
-    for field in ("reference_audio", "reference_transcript"):
+    fields = (("onnx_conditioning", "reference_transcript") if audio.tts_turbo_backend == "onnx"
+              else ("reference_audio", "reference_transcript"))
+    for field in fields:
         value = profile.get(field)
         if not isinstance(value, str) or not value or not _usable_file(resolve_asset_path(value)):
             missing.append(field)
@@ -188,6 +192,14 @@ def _turbo_profile(audio: AudioConfig) -> DiagnosticCheck:
     )
 
 
+def _onnx_model_files(audio: AudioConfig) -> tuple[Path, tuple[str, ...]]:
+    """Inventory, tokenizer, and each graph with its weights for the configured preset."""
+    from ciel.audio.turbo_onnx import required_files
+
+    return (resolve_asset_path(audio.tts_onnx_model),
+            required_files(audio.tts_onnx_device, audio.tts_onnx_precision))
+
+
 def _turbo_model(audio: AudioConfig) -> DiagnosticCheck:
     """Check expected model files without loading checkpoint contents."""
     model = resolve_asset_path(audio.tts_chatterbox_model)
@@ -196,6 +208,8 @@ def _turbo_model(audio: AudioConfig) -> DiagnosticCheck:
         "ve.safetensors", "added_tokens.json", "merges.txt", "special_tokens_map.json",
         "tokenizer_config.json", "vocab.json",
     )
+    if audio.tts_turbo_backend == "onnx":
+        model, expected = _onnx_model_files(audio)
     missing = [filename for filename in expected if not _usable_file(model / filename)]
     if missing:
         return DiagnosticCheck(

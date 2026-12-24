@@ -44,15 +44,38 @@ def TextToSpeech(*args, **kwargs):
     return Speech(*args, **kwargs)
 
 
+PYTORCH_TURBO_FILES = (
+    "inventory.json", "t3_turbo_v1.safetensors", "s3gen_meanflow.safetensors",
+    "ve.safetensors", "added_tokens.json", "merges.txt", "special_tokens_map.json",
+    "tokenizer_config.json", "vocab.json",
+)
+
+
+def _turbo_runtime(configuration: dict[str, str]) -> tuple[str, str, str, tuple[str, ...]]:
+    """Python, model folder, voice-file profile key, and model files for the backend."""
+    defaults = AudioConfig()
+    if configuration.get("TTS_TURBO_BACKEND", defaults.tts_turbo_backend) != "onnx":
+        return (configuration.get("TTS_CHATTERBOX_PYTHON", defaults.tts_chatterbox_python),
+                configuration.get("TTS_CHATTERBOX_MODEL", defaults.tts_chatterbox_model),
+                "reference_audio", PYTORCH_TURBO_FILES)
+    from ciel.audio.turbo_onnx import PRECISIONS, PRESETS, required_files
+
+    device = configuration.get("TTS_ONNX_DEVICE", defaults.tts_onnx_device)
+    precision = configuration.get("TTS_ONNX_PRECISION", defaults.tts_onnx_precision)
+    files = (required_files(device, precision)
+             if device in PRESETS and precision in PRECISIONS else ())
+    return (configuration.get("TTS_ONNX_PYTHON", defaults.tts_onnx_python),
+            configuration.get("TTS_ONNX_MODEL", defaults.tts_onnx_model),
+            "onnx_conditioning", files)
+
+
 def custom_voice_asset_problems(configuration: dict[str, str]) -> list[str]:
     """Check local custom-voice prerequisites without loading models or downloading files."""
     defaults = AudioConfig()
+    python_path, model_path, voice_key, model_files = _turbo_runtime(configuration)
 
     problems = []
-    python = resolve_asset_path(
-        configuration.get("TTS_CHATTERBOX_PYTHON", defaults.tts_chatterbox_python),
-        preserve_symlinks=True,
-    )
+    python = resolve_asset_path(python_path, preserve_symlinks=True)
     if not python.is_file():
         problems.append(f"Turbo Python environment: {python}")
     manifest = voice_profile_path(
@@ -63,20 +86,16 @@ def custom_voice_asset_problems(configuration: dict[str, str]) -> list[str]:
         profile = json.loads(manifest.read_text(encoding="utf-8"))
         if profile["engine"] != "chatterbox_turbo":
             raise ValueError("Expected a Chatterbox Turbo profile")
-        for key in ("reference_audio", "reference_transcript"):
+        for key in (voice_key, "reference_transcript"):
             path = resolve_asset_path(profile[key])
             if not path.is_file() or not path.stat().st_size:
                 problems.append(f"{key}: {path}")
     except (OSError, ValueError, KeyError, TypeError):
         problems.append(f"Missing or invalid voice profile: {manifest}")
-    model = resolve_asset_path(
-        configuration.get("TTS_CHATTERBOX_MODEL", defaults.tts_chatterbox_model),
-    )
-    for name in (
-        "inventory.json", "t3_turbo_v1.safetensors", "s3gen_meanflow.safetensors",
-        "ve.safetensors", "added_tokens.json", "merges.txt", "special_tokens_map.json",
-        "tokenizer_config.json", "vocab.json",
-    ):
+    model = resolve_asset_path(model_path)
+    if not model_files:
+        problems.append("Unknown ONNX device or precision setting")
+    for name in model_files:
         path = model / name
         if not path.is_file() or not path.stat().st_size:
             problems.append(f"Turbo model file: {path}")

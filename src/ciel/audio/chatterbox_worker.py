@@ -40,6 +40,7 @@ class ChatterboxTurboWorker:
         synthesis_timeout: float = 60.0,
         event_reference: str | Path | None = None,
         cue_audio: dict[str, str | Path] | None = None,
+        extra_args: tuple[str, ...] = (),
     ) -> None:
         # Preserve virtualenv launchers: resolve() follows the venv's python symlink
         # to the base interpreter, which then cannot see venv site-packages.
@@ -53,6 +54,7 @@ class ChatterboxTurboWorker:
         self.cue_audio = {key: Path(path).expanduser().resolve()
                           for key, path in (cue_audio or {}).items()}
         self.reference_text = reference_text.strip()
+        self.extra_args = tuple(extra_args)
         self.startup_timeout = startup_timeout
         if not math.isfinite(synthesis_timeout) or synthesis_timeout <= 0:
             raise ValueError("Synthesis timeout must be finite and positive")
@@ -103,6 +105,7 @@ class ChatterboxTurboWorker:
                 for cue in ("sigh", "groan"):
                     if cue in self.cue_audio:
                         command += [f"--{cue}-audio", str(self.cue_audio[cue])]
+                command += list(self.extra_args)
                 self._process = subprocess.Popen(
                     command,
                     cwd=self.script.parents[1],
@@ -132,6 +135,8 @@ class ChatterboxTurboWorker:
         if not ready.get("ready"):
             self.close(force=True)
             raise ChatterboxWorkerError(ready.get("error", "Chatterbox failed to initialize"))
+        if process is None:
+            return  # Already running: every request checks this, but only a start is news.
         logger.info(
             "Chatterbox Turbo ready (pid=%s, model load %.2fs, reference %.2fs, "
             "free VRAM before load %s MiB).",

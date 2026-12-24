@@ -348,6 +348,15 @@ class AudioConfig(BaseModel):
     tts_chatterbox_model: str = Field(default="data/voice/models/chatterbox-turbo")
     tts_chatterbox_python: str = Field(default="data/voice/envs/clone/bin/python")
     tts_min_free_vram_mb: int = Field(default=3000, ge=0, le=6144)
+    tts_turbo_backend: Literal["pytorch", "onnx"] = Field(
+        default="pytorch",
+        description="Runtime for the Turbo voice: pytorch, or onnx (same model, lighter)",
+    )
+    tts_onnx_model: str = Field(default="data/voice/models/chatterbox-turbo-onnx")
+    tts_onnx_python: str = Field(default="data/voice/envs/turbo-onnx/bin/python")
+    tts_onnx_device: Literal["cuda", "cpu"] = Field(default="cuda")
+    tts_onnx_precision: Literal["exact", "fast"] = Field(default="exact")
+    tts_onnx_min_free_vram_mb: int | None = Field(default=None, ge=0, le=6144)
     tts_audio_queue_size: int = Field(default=2, ge=1, le=4)
     tts_expressiveness: Literal["expressive", "natural", "off"] = Field(
         default="expressive", description="Vocal event frequency; not a model mood control",
@@ -558,6 +567,12 @@ class Settings(BaseSettings):
     tts_chatterbox_model: str = Field(default="data/voice/models/chatterbox-turbo")
     tts_chatterbox_python: str = Field(default="data/voice/envs/clone/bin/python")
     tts_min_free_vram_mb: int = Field(default=3000, ge=0, le=6144)
+    tts_turbo_backend: Literal["pytorch", "onnx"] = Field(default="pytorch")
+    tts_onnx_model: str = Field(default="data/voice/models/chatterbox-turbo-onnx")
+    tts_onnx_python: str = Field(default="data/voice/envs/turbo-onnx/bin/python")
+    tts_onnx_device: Literal["cuda", "cpu"] = Field(default="cuda")
+    tts_onnx_precision: Literal["exact", "fast"] = Field(default="exact")
+    tts_onnx_min_free_vram_mb: int | None = Field(default=None, ge=0, le=6144)
     tts_audio_queue_size: int = Field(default=2, ge=1, le=4)
     tts_expressiveness: Literal["expressive", "natural", "off"] = Field(default="expressive")
     tts_synthesis_timeout_seconds: float = Field(default=60.0, ge=0.1, le=300)
@@ -763,6 +778,12 @@ class Settings(BaseSettings):
             tts_chatterbox_model=self.tts_chatterbox_model,
             tts_chatterbox_python=self.tts_chatterbox_python,
             tts_min_free_vram_mb=self.tts_min_free_vram_mb,
+            tts_turbo_backend=self.tts_turbo_backend,
+            tts_onnx_model=self.tts_onnx_model,
+            tts_onnx_python=self.tts_onnx_python,
+            tts_onnx_device=self.tts_onnx_device,
+            tts_onnx_precision=self.tts_onnx_precision,
+            tts_onnx_min_free_vram_mb=self.tts_onnx_min_free_vram_mb,
             tts_audio_queue_size=self.tts_audio_queue_size,
             tts_expressiveness=self.tts_expressiveness,
             tts_synthesis_timeout_seconds=self.tts_synthesis_timeout_seconds,

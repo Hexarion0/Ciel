@@ -45,6 +45,7 @@ def voice_profile_path(voice: str, profiles_dir: str | Path = "voice_profiles") 
     return bundled if bundled.is_file() else local
 
 
-def bundled_worker_path() -> Path:
+def bundled_worker_path(backend: str = "pytorch") -> Path:
     """Return the installed worker script for execution by the isolated Turbo environment."""
-    return Path(__file__).resolve().parent / "audio/turbo_worker.py"
+    script = "turbo_onnx_worker.py" if backend == "onnx" else "turbo_worker.py"
+    return Path(__file__).resolve().parent / "audio" / script
