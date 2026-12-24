@@ -502,7 +502,7 @@ def build_advanced_persona(
     )
     output = (
         "Spoken output:\nOutput only the words to say to the user. Keep replies very short: "
-        "one or two brief spoken sentences, under 35 words total unless the user asks for "
+        "one or two sentences, under 35 words unless the user asks for "
         "more detail. No thinking tags, internal analysis, markdown decoration, bullet symbols, "
         "bold text, or emojis. Do not write stage directions or descriptions of "
         "breathing, pauses, mood, gestures, or facial expressions. "
