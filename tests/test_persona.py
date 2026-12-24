@@ -362,3 +362,15 @@ def test_prompt_telemetry_is_reused_between_turns_instead_of_probing_each_time()
         assert gpu.call_count == 1
         generate_system_prompt(settings=Settings(_env_file=None))
         assert gpu.call_count == 2  # New settings (such as after setup) probe again.
+
+
+def test_prompt_lists_enabled_abilities_and_asks_for_one_own_words_lead_in():
+    settings = Settings(_env_file=None, exec_enabled=True, internet_enabled=True)
+    prompt = generate_system_prompt(snapshot=SystemSnapshot(), settings=settings)
+    assert "run shell commands on the owner's PC" in prompt
+    assert "search the web" in prompt
+    assert "own words" in prompt and "once" in prompt
+
+    plain = generate_system_prompt(snapshot=SystemSnapshot(),
+                                   settings=Settings(_env_file=None, exec_enabled=False))
+    assert "run shell commands" not in plain

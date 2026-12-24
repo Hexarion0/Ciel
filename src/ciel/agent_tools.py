@@ -83,6 +83,18 @@ class _MainResponder:
         return self.router.send(messages, **kwargs)
 
 
+def _exec_gate_note(wake_word: str) -> str:
+    """Tell the model why commands are missing this turn, so it never claims no access."""
+    phrase = " ".join(wake_word.split()).title() or "your wake phrase"
+    return (
+        "COMMANDS: Running commands and reading files on the owner's PC is turned on, but "
+        "not for this spoken turn, because it was not clearly addressed to you. If the owner "
+        f"asks you to run something, open a folder, or look at local files, tell them to say "
+        f"\"{phrase}\" first or type the request, and you will do it. Do not say you cannot "
+        "access their computer."
+    )
+
+
 def _exec_schema(config: Any) -> dict:
     """The shell tool, described so the model knows when and how to use it."""
     asking = {"always": "Every command asks the owner first.",
@@ -124,6 +136,7 @@ def _direct_web_schemas(home_city: str) -> list[dict]:
               }, []),
         _tool("read_page", "Read the text of a public http(s) page, such as a promising "
               "search result whose snippet lacks the answer, or a link the user gave. "
+              "Copy the url exactly from a result or the user; never guess an address. "
               "Returns the page text with its source number. Private addresses and local "
               "files are unavailable.", {"url": _text(2000)}, ["url"]),
     ]
@@ -153,6 +166,7 @@ class MainTools:
         # Voice turns pass whether this request was explicitly addressed and reliably
         # transcribed; only such a turn can approve a held shell command.
         self._exec_authorized, self._spoken = exec_authorized, spoken
+        self._exec_note = ""
         self._untrusted_text = False
         self.context, self.internet, self.current = context, internet, current
         self.cancel_event, self.web_paused = cancel_event, web_paused
@@ -274,6 +288,8 @@ class MainTools:
             # unreliable or merged voice turn never sees the tool.
             if exec_authorized:
                 self.schemas.append(_exec_schema(self._exec))
+            elif spoken:
+                self._exec_note = _exec_gate_note(settings.audio.wake_word)
             # A held command is only for the owner's very next reply.
             if not shell_tool.is_approval(query, spoken=spoken):
                 shell_tool.APPROVALS.clear("|".join(self._scope))
@@ -627,13 +643,15 @@ class MainTools:
 
     def answer_instructions(self) -> str:
         """Supply trusted report rules without promoting source text to instructions."""
-        if not self.buffer_answer():
-            return ""
-        if self._direct is not None:
-            return direct_answer_instructions(self.channel)
-        from ciel.web_answers import rag_answer_instructions
+        notes = [self._exec_note] if self._exec_note else []
+        if self.buffer_answer():
+            if self._direct is not None:
+                notes.append(direct_answer_instructions(self.channel))
+            else:
+                from ciel.web_answers import rag_answer_instructions
 
-        return rag_answer_instructions(channel=self.channel)
+                notes.append(rag_answer_instructions(channel=self.channel))
+        return "\n\n".join(notes)
 
     def response_deadline(self) -> float | None:
         """Reserve the final part of the shared research budget for evidence checks."""

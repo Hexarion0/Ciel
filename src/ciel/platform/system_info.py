@@ -230,7 +230,11 @@ def generate_system_prompt(
     *, channel: str = "voice",
 ) -> str:
     """Generate a rich, context-aware system agenda and advanced persona prompt for CIEL."""
-    from ciel.persona import build_advanced_persona, load_persona_preferences
+    from ciel.persona import (
+        build_advanced_persona,
+        configured_abilities,
+        load_persona_preferences,
+    )
 
     cfg = settings or get_settings()
     snap = snapshot or _prompt_snapshot(cfg)
@@ -258,4 +262,5 @@ def generate_system_prompt(
         persona_preferences=load_persona_preferences(cfg.ciel_persona_file),
         internet_enabled=cfg.internet.enabled,
         channel=channel,
+        abilities=configured_abilities(cfg),
     )

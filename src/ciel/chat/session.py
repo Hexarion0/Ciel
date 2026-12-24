@@ -29,6 +29,7 @@ from ciel.memory.models import normalize_sources
 from ciel.memory.service import MemoryService
 from ciel.persona import (
     build_advanced_persona,
+    configured_abilities,
     load_persona_preferences,
 )
 from ciel.providers import get_model_router
@@ -104,6 +105,7 @@ def _text_prompt(*, settings: Settings, memories: list[str]) -> str:
         preferred_name=settings.ciel_preferred_name,
         persona_preferences=load_persona_preferences(settings.ciel_persona_file),
         internet_enabled=settings.internet.enabled, channel="text",
+        abilities=configured_abilities(settings),
     )
 
 
@@ -425,11 +427,20 @@ class ChatSession:
             messages[-1:-1] = evidence[1:-1]
         model_cancel = _RequestCancellation(canceled)
 
+        announced = [False]  # One progress line per turn, and none after Ciel's own.
+
+        def lead_in_spoken() -> None:
+            announced[0] = True
+
         def announce(tool: str, topic: str) -> bool:
-            return self.tool_progress.announce(
+            if announced[0]:
+                return current() and not model_cancel.is_set()
+            sent = self.tool_progress.announce(
                 tool, topic, self.progress, cancel_event=model_cancel,
                 current=current, local_only=private,
             )
+            announced[0] = announced[0] or sent
+            return sent
 
         def check_screen() -> ToolResult:
             visual = self._native_screen_request(_OVERRIDE.sub("", query))
@@ -474,6 +485,7 @@ class ChatSession:
             buffer_answer=tools.buffer_answer, answer_filter=tools.answer_filter,
             answer_instructions=tools.answer_instructions,
             response_deadline=tools.response_deadline,
+            on_lead_in=lead_in_spoken,
             max_steps=max(3, min(5, self.settings.controller.max_tool_steps)),
         )
         try:

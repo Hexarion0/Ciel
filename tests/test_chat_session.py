@@ -290,3 +290,26 @@ def test_text_turn_limit_leaves_room_for_direct_web_and_commands(tmp_path, setti
         assert chat._turn_limit() == expected
     finally:
         chat.close()
+
+
+def test_a_turn_with_several_commands_announces_its_work_once(tmp_path):
+    # "I'll run that on your computer" was posted before every command in one turn.
+    from ciel.providers.base import ToolCall
+
+    settings = Settings(
+        _env_file=None, memory_db_path=str(tmp_path / "facts.db"), ciel_persona_file="",
+        internet_enabled=False, chat_state_path=str(tmp_path / "chat.db"),
+        exec_enabled=True, exec_approval="never",
+    )
+    router = RecordingRouter()
+    router.tool_calls = [ToolCall("c1", "exec", json.dumps({"command": "echo one"})),
+                         ToolCall("c2", "exec", json.dumps({"command": "echo two"}))]
+    router.answer = "Both ran."
+    chat = ChatSession(settings, channel="cli", session_id="announce-once", router=router)
+    posted = []
+    chat.progress = posted.append
+    try:
+        assert chat.reply("What do echo one and echo two print?") == "Both ran."
+        assert len(posted) == 1
+    finally:
+        chat.close()

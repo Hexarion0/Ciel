@@ -390,3 +390,18 @@ def test_screen_text_and_downloads_make_later_commands_ask(make_tools):
     fetcher = make_tools()
     fetcher.execute(call(command="curl --version >/dev/null; echo fetched"))
     assert fetcher.execute(call(command="echo next")).content["status"] == "approval_required"
+
+
+def test_a_held_back_voice_turn_tells_the_model_how_to_unlock_commands(make_tools):
+    gated = make_tools(exec_authorized=False, spoken=True).answer_instructions()
+
+    assert "hey ciel" in gated.lower()
+    assert "type" in gated
+    assert "cannot" in gated  # It must not claim it has no access.
+
+
+@pytest.mark.parametrize(("enabled", "authorized"), [(True, True), (False, False)])
+def test_no_command_note_when_commands_are_offered_or_off(make_tools, enabled, authorized):
+    tools = make_tools(enabled=enabled, exec_authorized=authorized, spoken=True)
+
+    assert "hey ciel" not in tools.answer_instructions().lower()

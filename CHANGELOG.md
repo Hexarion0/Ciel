@@ -2,6 +2,28 @@
 
 ## Unreleased — 0.3.6 development
 
+- The Turbo voice can run on ONNX Runtime instead of PyTorch (`tts_turbo_backend:
+  "onnx"`). It is the same model with the same sampling, using 1.5 GB of VRAM
+  (`tts_onnx_precision: "exact"`) or 0.93 GB (`"fast"`) instead of about 2.5 GB. It is
+  ready in 5 s instead of 13 s, and its environment is 2.5 GB instead of 6 GB. Voice
+  conditioning is exported once from PyTorch Turbo. PyTorch stays the default. See
+  `docs/turbo-onnx.md`.
+
+- Sighs and groans stay at least 12 dB (sighs) or 9 dB (groans) quieter than the speech
+  they come with. Generated sighs were sometimes as loud as speech. The ONNX voice
+  generates each cue from fixed seeds, so it sounds the same every session.
+
+- A spoken lead-in such as "Let me search for that" no longer ends the turn with "I
+  couldn't safely complete that tool request". The tool runs and the answer follows in
+  its own paragraph.
+
+- When a page read fails on an address the model guessed, the error lists that site's
+  real result URLs so the model can retry with one, and `read_page` asks for URLs copied
+  exactly from results.
+
+- On spoken follow-ups where commands are held back, Ciel now says to use the wake
+  phrase or type the request instead of claiming it cannot access the computer.
+
 - Split configuration into two files. `config.json` holds every ordinary setting in
   readable JSON; `.env` keeps only API keys and tokens. Setup, chat setup, and the web
   settings save each value to the right file. Settings already in `.env` still apply
