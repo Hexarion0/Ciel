@@ -342,3 +342,30 @@ def test_each_direct_network_call_gets_its_own_timeout(make_tools, monkeypatch):
 
     deadline = tools._direct.internet.search_direct.call_args.kwargs["deadline"]
     assert deadline == 1000.0 + tools.settings.internet.research_timeout_seconds
+
+
+def test_a_failed_read_of_an_invented_url_lists_the_real_ones_on_that_site():
+    web = DirectWeb(Mock(), query="arc b580 price")
+    real = InternetSource("SPARKLE Arc B580", "https://www.hitech.mn/product/8b766d31", "")
+    other = InternetSource("Other shop", "https://unegui.mn/selbeg", "")
+
+    def run(work):
+        return work()
+
+    web.internet.search_direct.return_value = [real, other]
+    web.search(["arc b580 mongolia"], deadline=1e12, cancel_event=None, run=run)
+    web.internet.read_direct.side_effect = OSError("404")
+
+    payload, failed = web.read("https://hitech.mn/product/sparkle-arc-b580-titan/",
+                               deadline=1e12, cancel_event=None, run=run)
+
+    assert failed
+    assert payload["known_urls"] == [{"source": 1, "url": "https://www.hitech.mn/product/8b766d31"}]
+    assert "exactly" in payload["note"]
+
+
+def test_read_page_tells_the_model_to_copy_result_urls(make_tools):
+    tools = make_tools()
+    read = next(s for s in tools.schemas if s["function"]["name"] == "read_page")
+
+    assert "exactly" in read["function"]["description"]

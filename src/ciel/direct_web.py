@@ -13,6 +13,7 @@ import json
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 from ciel.internet import (
     _DIRECT_PAGE_CHARS,
@@ -147,6 +148,15 @@ class DirectWeb:
             results.append(row)
         return {"results": results, "note": _UNTRUSTED + " " + _SEARCH_NEXT + unsearched}, False
 
+    def _same_site(self, url: str) -> list[dict]:
+        """This turn's result URLs on the same site as a failed address, other than it."""
+        host = _host(url)
+        requested = source_identity(url)
+        return [{"source": number, "url": source.url}
+                for number, source in enumerate(self.sources, 1)
+                if host and _host(source.url) == host
+                and source_identity(source.url) != requested][:8]
+
     def read(
         self, url: str, *, deadline: float, cancel_event: threading.Event | None,
         run: Callable[[Callable[[], InternetSource]], InternetSource],
@@ -159,8 +169,15 @@ class DirectWeb:
         except Exception as error:  # Any read failure is reported to the model.
             logger.debug("Direct page read failed: %s", type(error).__name__)
             reason = str(error) if isinstance(error, ValueError) else "The page could not be read."
-            return {"error": reason, "url": url,
-                    "note": "Try another result or answer from the snippets."}, True
+            payload = {"error": reason, "url": url,
+                       "note": "Try another result or answer from the snippets."}
+            known = self._same_site(url)
+            if known:
+                # Models sometimes guess a page address instead of copying a result's.
+                payload["known_urls"] = known
+                payload["note"] = ("That address is not one of the results. Read one of "
+                                   "known_urls exactly as written, or answer from the snippets.")
+            return payload, True
         number = self._number(page, requested=url)
         truncated = len(page.content) >= _DIRECT_PAGE_CHARS
         payload = {"source": number, "title": page.title, "url": page.url,
@@ -169,6 +186,11 @@ class DirectWeb:
         if page.published_at:
             payload["published"] = page.published_at
         return payload, False
+
+
+def _host(url: str) -> str:
+    host = (urlsplit(url).hostname or "").lower()
+    return host.removeprefix("www.")
 
 
 def cited_sources(text: str, sources: list[InternetSource]) -> list[InternetSource]:
